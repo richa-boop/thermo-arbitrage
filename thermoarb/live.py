@@ -13,7 +13,12 @@ Sources (all free):
             "gridstatus_lib": the open-source `gridstatus` package straight from the ISOs.
                 PJM then needs a Data Miner 2 key (apiportal.pjm.com, approval can take days).
 
-All timestamps are converted to US Eastern (the stock-market clock) and made naive.
+  NEM       Australia: AEMO 5-minute regional prices (no key), monthly "aggregated price and
+            demand" files, falling back to the NEMweb MMSDM DISPATCHPRICE archive.
+
+Each universe folder (thermoarb/data/real, thermoarb/data/real_nem) has a market.json that sets
+the clock (stock-exchange time zone), the market and energy factor tickers, and the gas source.
+All timestamps are converted to that clock and made naive.
 ERCOT real-time prices are 15-minute and PJM hourly fallbacks are hourly; both are
 forward-filled onto the 5-minute grid the pipeline expects.
 
@@ -36,8 +41,20 @@ import pandas as pd
 from .loaders import load_directory
 
 UNIVERSE_DIR = Path(__file__).parent / "data" / "real"
+NEM_UNIVERSE_DIR = Path(__file__).parent / "data" / "real_nem"
 CLOCK = "America/New_York"
 FACTOR_TICKERS = {"mkt": "SPY", "energy": "XLE"}
+BROWSER_UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/537.36 (KHTML, like Gecko) "
+              "Chrome/130.0 Safari/537.36")
+
+
+def load_market(universe_dir) -> dict:
+    """market.json in the universe folder; defaults reproduce the US setup."""
+    cfg = {"name": "custom", "clock": CLOCK, "factors": dict(FACTOR_TICKERS), "gas": {"source": "fred_henry_hub"}}
+    f = Path(universe_dir) / "market.json"
+    if f.exists():
+        cfg.update(json.loads(f.read_text()))
+    return cfg
 
 
 class LiveDataError(RuntimeError):
@@ -59,13 +76,13 @@ def parse_open_meteo(payload: dict, node: str) -> pd.DataFrame:
     return df
 
 
-def fetch_weather(nodes: pd.DataFrame, start: str, end: str, http_get=_http_get) -> pd.DataFrame:
-    """Hourly temperature and RH at each node, in US Eastern local time."""
+def fetch_weather(nodes: pd.DataFrame, start: str, end: str, http_get=_http_get, clock: str = CLOCK) -> pd.DataFrame:
+    """Hourly temperature and RH at each node, in the market's local clock."""
     archive_end = min(pd.Timestamp(end), pd.Timestamp(date.today() - timedelta(days=6)))
     frames = []
     for _, n in nodes.iterrows():
         base = dict(latitude=n["lat"], longitude=n["lon"], hourly="temperature_2m,relative_humidity_2m",
-                    timezone=CLOCK)
+                    timezone=clock)
         parts = []
         if pd.Timestamp(start) <= archive_end:
             q = dict(base, start_date=start, end_date=archive_end.strftime("%Y-%m-%d"))
@@ -103,14 +120,15 @@ def fetch_gas(start: str, end: str, http_get=_http_get) -> pd.DataFrame:
 
 
 # ------------------------------------------------------------------ equities
-def fetch_equities(tickers: list, start: str, end: str, yf=None):
+def fetch_equities(tickers: list, start: str, end: str, yf=None, factor_tickers: dict | None = None):
     """Daily simple returns for tickers + factor ETFs; market cap and $ ADV per ticker."""
     if yf is None:
         try:
             import yfinance as yf
         except ImportError as e:
             raise LiveDataError("pip install yfinance") from e
-    allt = list(dict.fromkeys(list(tickers) + list(FACTOR_TICKERS.values())))
+    factor_tickers = factor_tickers or FACTOR_TICKERS
+    allt = list(dict.fromkeys(list(tickers) + list(factor_tickers.values())))
     raw = yf.download(allt, start=pd.Timestamp(start) - pd.Timedelta(days=10),
                       end=pd.Timestamp(end) + pd.Timedelta(days=1), auto_adjust=True, progress=False,
                       group_by="column", threads=True)
@@ -126,7 +144,7 @@ def fetch_equities(tickers: list, start: str, end: str, yf=None):
     rets = close.pct_change().iloc[1:]
     rets = rets[rets.index >= start]
     stock = rets[list(tickers)].rename_axis("date").reset_index().melt("date", var_name="firm", value_name="ret")
-    factors = pd.DataFrame({k: rets[v] for k, v in FACTOR_TICKERS.items()}).rename_axis("date").reset_index()
+    factors = pd.DataFrame({k: rets[v] for k, v in factor_tickers.items()}).rename_axis("date").reset_index()
     dollar_vol = (close * volume).tail(60).mean()
     meta = {}
     for t in tickers:
@@ -140,7 +158,7 @@ def fetch_equities(tickers: list, start: str, end: str, yf=None):
 
 
 # ------------------------------------------------------------------ power prices
-def normalize_price_frame(df: pd.DataFrame, source_tz: str | None = None) -> pd.DataFrame:
+def normalize_price_frame(df: pd.DataFrame, source_tz: str | None = None, clock: str = CLOCK) -> pd.DataFrame:
     """gridstatus frame -> [timestamp (US Eastern, naive), node, lmp]."""
     tcol = next(c for c in ("Interval Start", "Time", "interval_start_utc", "Interval Start UTC") if c in df.columns)
     vcol = next(c for c in ("LMP", "SPP", "lmp", "spp") if c in df.columns)
@@ -148,7 +166,7 @@ def normalize_price_frame(df: pd.DataFrame, source_tz: str | None = None) -> pd.
     ts = pd.to_datetime(df[tcol])
     if ts.dt.tz is None:
         ts = ts.dt.tz_localize(source_tz or "UTC", ambiguous="NaT", nonexistent="shift_forward")
-    ts = ts.dt.tz_convert(CLOCK).dt.tz_localize(None)
+    ts = ts.dt.tz_convert(clock).dt.tz_localize(None)
     return pd.DataFrame({"timestamp": ts, "node": df[lcol].astype(str), "lmp": pd.to_numeric(df[vcol], errors="coerce")}).dropna()
 
 
@@ -200,6 +218,80 @@ def fetch_prices(nodes: pd.DataFrame, start: str, end: str, pjm_api_key=None, gs
         frames.append(df[df["node"].isin(set(grp["node"]))])
     # regular 5-minute grid per node: average duplicates (DST), forward-fill 15-min/hourly prices
     return to_regular_grid(pd.concat(frames, ignore_index=True), start, end_excl)
+
+
+# ------------------------------------------------------------------ AEMO (Australia's NEM)
+AEMO_PD_URL = "https://aemo.com.au/aemo/data/nem/priceanddemand/PRICE_AND_DEMAND_{ym}_{region}.csv"
+NEMWEB_DISPATCHPRICE_URL = ("https://nemweb.com.au/Data_Archive/Wholesale_Electricity/MMSDM/{y}/MMSDM_{y}_{m:02d}/"
+                            "MMSDM_Historical_Data_SQLLoader/DATA/PUBLIC_DVD_DISPATCHPRICE_{y}{m:02d}010000.zip")
+NEM_TZ = "Australia/Brisbane"   # NEM market time: AEST, no daylight saving
+
+
+def parse_aemo_price_and_demand(raw: bytes) -> pd.DataFrame:
+    """AEMO aggregated price & demand CSV -> [Interval Start (AEST), Location, LMP]. Stamps are period-ending."""
+    df = pd.read_csv(io.BytesIO(raw))
+    df.columns = [c.strip().upper() for c in df.columns]
+    end = pd.to_datetime(df["SETTLEMENTDATE"], format="mixed")
+    step = end.sort_values().diff().median()
+    step = step if pd.notna(step) and step <= pd.Timedelta(minutes=30) else pd.Timedelta(minutes=5)
+    return pd.DataFrame({"Interval Start": end - step, "Location": df["REGION"].astype(str).str.strip(),
+                         "LMP": pd.to_numeric(df["RRP"], errors="coerce")})
+
+
+def parse_mmsdm_dispatchprice(raw: bytes) -> pd.DataFrame:
+    """NEMweb MMSDM DISPATCHPRICE (zip of an I/D-row CSV) -> same frame; keeps non-intervention runs."""
+    import zipfile
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        text = zf.read(zf.namelist()[0]).decode("utf-8", "replace")
+    import csv
+    header, rows = None, []
+    for parts in csv.reader(io.StringIO(text)):
+        if not parts:
+            continue
+        if parts[0] == "I" and header is None:
+            header = [p.upper() for p in parts]
+        elif parts[0] == "D":
+            rows.append(parts)
+    if header is None:
+        raise LiveDataError("NEMweb file had no header row")
+    width = len(header)
+    df = pd.DataFrame([r[:width] + [""] * (width - len(r)) for r in rows], columns=header)
+    if "INTERVENTION" in df:
+        df = df[pd.to_numeric(df["INTERVENTION"], errors="coerce").fillna(0) == 0]
+    end = pd.to_datetime(df["SETTLEMENTDATE"], format="mixed")
+    return pd.DataFrame({"Interval Start": end - pd.Timedelta(minutes=5), "Location": df["REGIONID"],
+                         "LMP": pd.to_numeric(df["RRP"], errors="coerce")})
+
+
+def fetch_prices_aemo(nodes: pd.DataFrame, start: str, end_excl: str, clock: str, http_get=_http_get,
+                      log=lambda *a: None) -> pd.DataFrame:
+    """Monthly AEMO files per region, converted from AEST to the run clock."""
+    months = pd.period_range(pd.Timestamp(start), pd.Timestamp(end_excl) - pd.Timedelta(minutes=5), freq="M")
+    regions = list(nodes["node"])
+    frames = []
+    for m in months:
+        got, errors = set(), []
+        for region in regions:
+            url = AEMO_PD_URL.format(ym=m.strftime("%Y%m"), region=region)
+            try:
+                frames.append(parse_aemo_price_and_demand(http_get(url, headers={"User-Agent": BROWSER_UA})))
+                got.add(region)
+            except Exception as e:
+                errors.append(f"{region}: {e}")
+        if len(got) < len(regions):                    # fall back to the NEMweb monthly archive
+            try:
+                df = parse_mmsdm_dispatchprice(http_get(NEMWEB_DISPATCHPRICE_URL.format(y=m.year, m=m.month),
+                                                        headers={"User-Agent": BROWSER_UA}))
+                frames.append(df[df["Location"].isin(set(regions) - got)])
+            except Exception as e:
+                raise LiveDataError(f"AEMO {m}: price files failed ({' | '.join(errors)}) and NEMweb fallback "
+                                    f"failed ({e})") from e
+        log(f"  AEMO {m} done")
+    out = normalize_price_frame(pd.concat(frames, ignore_index=True), NEM_TZ, clock)
+    missing = sorted(set(regions) - set(out["node"]))
+    if missing:
+        raise LiveDataError(f"AEMO returned no prices for {missing}; NEM regions are NSW1, QLD1, VIC1, SA1, TAS1")
+    return out
 
 
 # ------------------------------------------------------------------ GridStatus.io hosted API
@@ -320,16 +412,28 @@ def restrict_universe(nodes, facilities, firms, isos):
 # ------------------------------------------------------------------ assemble
 def build_live_dataset(start: str, end: str, universe_dir=UNIVERSE_DIR, cache_dir="live_cache",
                        pjm_api_key=None, http_get=_http_get, yf=None, gs=None, log=print,
-                       price_source="gridstatus_api", gridstatus_api_key=None, isos=("ERCOT", "PJM")):
-    """Download everything, write the loader's CSV schema to cache_dir, return the Dataset."""
+                       price_source="auto", gridstatus_api_key=None, isos=None):
+    """Download everything, write the loader's CSV schema to cache_dir, return the Dataset.
+
+    universe_dir picks the market (data/real = US, data/real_nem = Australia). price_source "auto" uses
+    AEMO for NEM and the GridStatus.io API otherwise; "gridstatus_lib" goes direct to US ISOs.
+    """
     u = Path(universe_dir)
-    nodes, facilities, firms = restrict_universe(pd.read_csv(u / "nodes.csv"), pd.read_csv(u / "facilities.csv"),
-                                                 pd.read_csv(u / "firms.csv"), list(isos))
+    market = load_market(u)
+    clock = market["clock"]
+    nodes, facilities, firms = pd.read_csv(u / "nodes.csv"), pd.read_csv(u / "facilities.csv"), pd.read_csv(u / "firms.csv")
+    if isos is not None:
+        nodes, facilities, firms = restrict_universe(nodes, facilities, firms, list(isos))
     out = Path(cache_dir)
     out.mkdir(parents=True, exist_ok=True)
 
     end_excl = (pd.Timestamp(end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
-    if price_source == "gridstatus_api":
+    if price_source == "auto":
+        price_source = "aemo" if set(nodes["iso"]) == {"NEM"} else "gridstatus_api"
+    if price_source == "aemo":
+        log("prices (AEMO) ...")
+        prices = to_regular_grid(fetch_prices_aemo(nodes, start, end_excl, clock, http_get, log), start, end_excl)
+    elif price_source == "gridstatus_api":
         log("prices (GridStatus.io API) ...")
         prices = to_regular_grid(fetch_prices_gridstatus_api(nodes, start, end_excl, gridstatus_api_key, http_get,
                                                              log), start, end_excl)
@@ -340,11 +444,16 @@ def build_live_dataset(start: str, end: str, universe_dir=UNIVERSE_DIR, cache_di
         raise LiveDataError(f"unknown price_source {price_source!r}")
     prices.to_csv(out / "lmp.csv", index=False)
     log("weather (Open-Meteo) ...")
-    fetch_weather(nodes, start, end, http_get).to_csv(out / "weather.csv", index=False)
-    log("gas (FRED) ...")
-    fetch_gas(start, end, http_get).to_csv(out / "gas.csv", index=False)
+    fetch_weather(nodes, start, end, http_get, clock).to_csv(out / "weather.csv", index=False)
+    gas_cfg = market.get("gas", {})
+    if gas_cfg.get("source") == "constant":
+        days = pd.date_range(start, end, freq="D")
+        pd.DataFrame({"date": days, "price": float(gas_cfg.get("price", 10.0))}).to_csv(out / "gas.csv", index=False)
+    else:
+        log("gas (FRED) ...")
+        fetch_gas(start, end, http_get).to_csv(out / "gas.csv", index=False)
     log("equities (Yahoo) ...")
-    stock, factors, meta = fetch_equities(list(firms["firm"]), start, end, yf)
+    stock, factors, meta = fetch_equities(list(firms["firm"]), start, end, yf, market["factors"])
     stock.to_csv(out / "returns.csv", index=False)
     factors.to_csv(out / "factors.csv", index=False)
     for col in ("mcap", "adv_usd"):
@@ -356,5 +465,6 @@ def build_live_dataset(start: str, end: str, universe_dir=UNIVERSE_DIR, cache_di
     nodes.to_csv(out / "nodes.csv", index=False)
     facilities.to_csv(out / "facilities.csv", index=False)
     firms.to_csv(out / "firms.csv", index=False)
+    (out / "market.json").write_text(json.dumps(market, indent=2))
     log(f"cached to {out.resolve()}")
     return load_directory(out)

@@ -1,0 +1,6 @@
+{
+  "name": "Australia (NEM)",
+  "clock": "Australia/Sydney",
+  "factors": {"mkt": "^AXJO", "energy": "^AXEJ"},
+  "gas": {"source": "constant", "price": 12.0, "note": "A$/GJ east-coast gas; heat rates below are GJ/MWh"}
+}

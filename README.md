@@ -9,7 +9,7 @@ touches real data.
 
 ```bash
 pip install -r requirements.txt pytest
-python -m pytest -q                                  # 32 tests, ~1 min
+python -m pytest -q                                  # 41 tests, ~2 min
 python -m thermoarb run --world causal --seed 7      # one synthetic world (~5 s)
 python -m thermoarb report --out out                 # 3 worlds x 3 seeds + power curve -> out/report.html (~2 min)
 python -m thermoarb real --data path/to/csvs         # your own data, schema in thermoarb/loaders.py
@@ -68,6 +68,21 @@ then needs a Data Miner 2 key, which PJM approves manually. Facility locations a
 hedge ratios are rough guesses. Edit the CSVs from company 10-Ks before drawing conclusions. The live fetchers
 were tested against mocked responses only (the development box had no internet), so a first real run may
 need small fixes if a provider has changed its format; errors name the step that failed.
+
+## Australia (NEM)
+
+`thermoarb/data/real_nem/` runs the same pipeline on Australia's National Electricity Market: 5-minute regional
+prices from AEMO (free, no key), Open-Meteo weather, Yahoo prices for AGL, Origin, NextDC, Rio Tinto (smelters,
+a large-cap control) and BlueScope, with the ASX 200 and ASX 200 Energy as factors. The clock is Sydney time so
+the 16:00 window matches the ASX close. AEMO stamps are period-ending in AEST and are converted on load.
+Each universe folder's `market.json` sets its clock, factor tickers and gas source.
+
+```bash
+python -m thermoarb live --market nem --start 2024-01-01 --end 2025-11-30
+```
+
+Testing the same equation in two markets with different rules (ERCOT and the NEM) is a much stronger check
+than one market alone.
 
 ## Synthetic worlds
 

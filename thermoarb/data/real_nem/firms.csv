@@ -1,0 +1,6 @@
+firm,type,group,mcap,hedge_est,adv_usd,spread_bps,note
+AGL.AX,merchant_gen,treated,,0.6,,5,AGL Energy; retail book offsets part of generation - edit from annual report
+ORG.AX,merchant_gen,treated,,0.6,,5,Origin Energy; retail book offsets part of generation
+NXT.AX,datacenter,treated,,0.7,,8,NextDC; much power passed through to customers
+RIO.AX,industrial,treated,,0.85,,3,Rio Tinto; smelters on long-term contracts - tiny vs market cap (control)
+BSL.AX,industrial,treated,,0.5,,5,BlueScope Steel

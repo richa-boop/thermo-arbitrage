@@ -72,7 +72,7 @@ streamlit run app.py          # opens http://localhost:8501
 - **Simulated world:** pick causal, spurious or null; change the true effect, the heat confounder, geocoding errors
   and hedge-estimate noise; then press **Run analysis** (about 10-20 seconds). The **Power** tab shows how often the
   design detects an effect of a given size.
-- **Live real-world data:** pick a date range of at least ~15 months and press **Run analysis**. The first
+- **Live real-world data:** choose the market (US or Australia). Australia needs no key. Pick a date range of at least ~15 months and press **Run analysis**. The first
   download can take several minutes; results are cached for 6 hours. The **Prediction equation** tab shows the
   fitted equation, how well it predicted the held-out period, and tomorrow's expected move per company.
 - **Upload real data:** a ZIP of CSVs in the schema shown on the app's start page and in `thermoarb/loaders.py`.

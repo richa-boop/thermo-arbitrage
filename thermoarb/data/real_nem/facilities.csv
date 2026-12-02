@@ -1,0 +1,14 @@
+facility,firm,lat,lon,kind,mw,heat_rate,node,note
+AGL_Bayswater,AGL.AX,-32.40,150.95,generator,2640,0.0,NSW1,black coal; heat_rate 0 = price taker (approximation)
+AGL_LoyYangA,AGL.AX,-38.25,146.58,generator,2210,0.0,VIC1,brown coal
+AGL_TorrensIsland,AGL.AX,-34.80,138.52,generator,800,11.0,SA1,gas; GJ/MWh
+ORG_Eraring,ORG.AX,-33.06,151.52,generator,2880,0.0,NSW1,black coal
+ORG_Mortlake,ORG.AX,-38.08,142.75,generator,550,11.0,VIC1,gas peaker
+ORG_DarlingDowns,ORG.AX,-27.20,151.20,generator,630,7.5,QLD1,gas combined cycle
+NXT_Sydney,NXT.AX,-33.78,151.12,dc_evap,100,,NSW1,NextDC Sydney campus; IT MW estimate
+NXT_Melbourne,NXT.AX,-37.82,144.90,dc_evap,100,,VIC1,NextDC Melbourne campus; IT MW estimate
+NXT_Brisbane,NXT.AX,-27.45,153.02,dc_evap,20,,QLD1,NextDC Brisbane campus; IT MW estimate
+RIO_Tomago,RIO.AX,-32.82,151.73,industrial,450,,NSW1,aluminium smelter (Rio share ~52% of ~900 MW)
+RIO_BoyneIsland,RIO.AX,-23.94,151.35,industrial,700,,QLD1,aluminium smelter; long-term power contract
+RIO_BellBay,RIO.AX,-41.13,146.86,industrial,300,,TAS1,aluminium smelter
+BSL_PortKembla,BSL.AX,-34.47,150.88,industrial,150,,NSW1,steelworks grid draw estimate

@@ -1,0 +1,6 @@
+{
+  "name": "US (ERCOT + PJM)",
+  "clock": "America/New_York",
+  "factors": {"mkt": "SPY", "energy": "XLE"},
+  "gas": {"source": "fred_henry_hub"}
+}

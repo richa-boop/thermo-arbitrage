@@ -60,15 +60,20 @@ def run_uploaded(zip_bytes: bytes, strat_cfg: StrategyConfig):
     return ds, run_pipeline(ds, strat_cfg, log=lambda *a: None)
 
 
+MARKETS = {"US (ERCOT + PJM)": live.UNIVERSE_DIR, "Australia (NEM)": live.NEM_UNIVERSE_DIR}
+
+
 def live_cache_dir(start, end, source, isos):
     return Path(tempfile.gettempdir()) / f"thermoarb_live_{start}_{end}_{source}_{'-'.join(isos)}"
 
 
 @st.cache_resource(max_entries=3, show_spinner=False, ttl=6 * 3600)
 def run_live(start: str, end: str, source: str, gs_key: str, pjm_key: str, isos: tuple, strat_cfg: StrategyConfig):
-    ds = live.build_live_dataset(start, end, cache_dir=live_cache_dir(start, end, source, isos),
+    universe = live.NEM_UNIVERSE_DIR if isos == ("NEM",) else live.UNIVERSE_DIR
+    ds = live.build_live_dataset(start, end, universe_dir=universe, cache_dir=live_cache_dir(start, end, source, isos),
                                  price_source=source, gridstatus_api_key=gs_key or None,
-                                 pjm_api_key=pjm_key or None, isos=isos, log=lambda *a: None)
+                                 pjm_api_key=pjm_key or None, isos=None if isos == ("NEM",) else isos,
+                                 log=lambda *a: None)
     return ds, run_pipeline(ds, strat_cfg, log=lambda *a: None)
 
 
@@ -120,19 +125,27 @@ elif source == "Live real-world data":
     today = pd.Timestamp.today().normalize()
     live_start = st.sidebar.date_input("Start", (today - pd.DateOffset(years=2)).date())
     live_end = st.sidebar.date_input("End", (today - pd.Timedelta(days=1)).date())
-    price_choice = st.sidebar.radio("Power prices from", ["GridStatus.io API", "Direct from ISOs"],
-                                    help="GridStatus.io: one free key covers ERCOT and PJM (gridstatus.io -> "
-                                         "Settings -> API). Direct: ERCOT needs no key; PJM needs a Data Miner key.")
-    price_source = "gridstatus_api" if price_choice == "GridStatus.io API" else "gridstatus_lib"
+    market_name = st.sidebar.radio("Market", list(MARKETS),
+                                   help="Australia's NEM settles on 5-minute prices with a very high price cap; "
+                                        "AEMO publishes them free, so no key is needed.")
     gs_key = pjm_key = ""
-    if price_source == "gridstatus_api":
-        gs_key = st.sidebar.text_input("GridStatus API key", value=_secret("GRIDSTATUS_API_KEY"), type="password",
-                                       help="Store it in Streamlit secrets as GRIDSTATUS_API_KEY to skip typing.")
-    include_pjm = st.sidebar.checkbox("Include PJM (Mid-Atlantic)", True,
-                                      help="Untick for a Texas-only (ERCOT) run: 7 of the 9 companies.")
-    if price_source == "gridstatus_lib" and include_pjm:
-        pjm_key = st.sidebar.text_input("PJM Data Miner API key", value=_secret("PJM_API_KEY"), type="password")
-    live_isos = ("ERCOT", "PJM") if include_pjm else ("ERCOT",)
+    if market_name == "Australia (NEM)":
+        price_source, live_isos = "aemo", ("NEM",)
+        st.sidebar.caption("Prices: AEMO (free). Companies: AGL, Origin, NextDC, Rio Tinto smelters, BlueScope. "
+                           "Clock: Sydney (ASX close 16:00); factors ASX 200 and ASX 200 Energy.")
+    else:
+        price_choice = st.sidebar.radio("Power prices from", ["GridStatus.io API", "Direct from ISOs"],
+                                        help="GridStatus.io: one free key covers ERCOT and PJM (gridstatus.io -> "
+                                             "Settings -> API). Direct: ERCOT needs no key; PJM needs a Data Miner key.")
+        price_source = "gridstatus_api" if price_choice == "GridStatus.io API" else "gridstatus_lib"
+        if price_source == "gridstatus_api":
+            gs_key = st.sidebar.text_input("GridStatus API key", value=_secret("GRIDSTATUS_API_KEY"), type="password",
+                                           help="Store it in Streamlit secrets as GRIDSTATUS_API_KEY to skip typing.")
+        include_pjm = st.sidebar.checkbox("Include PJM (Mid-Atlantic)", True,
+                                          help="Untick for a Texas-only (ERCOT) run: 7 of the 9 companies.")
+        if price_source == "gridstatus_lib" and include_pjm:
+            pjm_key = st.sidebar.text_input("PJM Data Miner API key", value=_secret("PJM_API_KEY"), type="password")
+        live_isos = ("ERCOT", "PJM") if include_pjm else ("ERCOT",)
     st.sidebar.caption("Needs at least ~15 months: one year to fit, the rest to test. Downloads ERCOT/PJM prices, "
                        "Open-Meteo weather, Henry Hub gas and Yahoo prices; the first run can take several minutes.")
 else:
@@ -179,7 +192,8 @@ with st.spinner("Running pipeline: wet-bulb, spike detection, Hawkes fits, FMSS,
         st.stop()
 
 if kind == "live":
-    st.success(f"Real data ({'GridStatus.io' if job[1][2] == 'gridstatus_api' else 'direct from ISOs'}): "
+    src_name = {"gridstatus_api": "GridStatus.io", "gridstatus_lib": "direct from ISOs", "aemo": "AEMO, Australia"}
+    st.success(f"Real data ({src_name.get(job[1][2], job[1][2])}): "
                f"{job[1][0]} to {job[1][1]}, {len(ds.firms)} companies, {len(ds.nodes)} price nodes. "
                "Facility locations and hedge ratios in the starter universe are approximate.", icon="📡")
 if kind == "sim":

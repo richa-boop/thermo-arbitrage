@@ -1,0 +1,6 @@
+node,iso,lat,lon,note
+NSW1,NEM,-33.87,151.21,New South Wales region (Sydney)
+QLD1,NEM,-27.47,153.03,Queensland region (Brisbane)
+VIC1,NEM,-37.81,144.96,Victoria region (Melbourne)
+SA1,NEM,-34.93,138.60,South Australia region (Adelaide)
+TAS1,NEM,-42.88,147.33,Tasmania region (Hobart)
