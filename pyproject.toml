@@ -1,0 +1,13 @@
+[project]
+name = "thermoarb"
+version = "0.1.0"
+description = "Grid congestion and wet-bulb stress as a cross-asset equity signal: simulator, pipeline and causal diagnostics"
+requires-python = ">=3.10"
+dependencies = ["numpy", "pandas", "scipy", "matplotlib"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
