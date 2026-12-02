@@ -68,8 +68,41 @@ def mocks():
 
     GS = type("GS", (), dict(Markets=Markets, Ercot=Ercot, PJM=PJM))
 
-    def http_get(url, timeout=60):
+    calls = {"gs_pages": 0}
+
+    def http_get(url, timeout=60, headers=None):
         q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        if "api.gridstatus.io" in url:
+            assert headers["x-api-key"] == "gs-key"
+            dataset = urllib.parse.urlsplit(url).path.split("/")[3]
+            if dataset == "pjm_lmp_real_time_hourly":
+                return json.dumps({"detail": "Dataset not found"}).encode() if False else (_ for _ in ()).throw(
+                    RuntimeError("HTTP Error 404: Not Found"))
+            locs = q.get("filter_value", "").split(",")
+            iso = "ERCOT" if dataset.startswith("ercot") else "PJM"
+            step = "15min" if iso == "ERCOT" else "h"
+            vcol = "spp" if iso == "ERCOT" else "lmp"
+            if "filter_value" not in q:            # location-name listing request
+                return json.dumps({"data": [{"location": n} for n in node_map if nodes.set_index("node").loc[n, "iso"] == iso],
+                                   "meta": {"hasNextPage": False}}).encode()
+            recs = []
+            for real in locs:
+                if real not in node_map:
+                    continue
+                s_ = sim.lmp[node_map[real]].resample(step).mean()
+                s_ = s_[(s_.index >= q["start_time"]) & (s_.index < q["end_time"])]
+                utc = s_.index.tz_localize("US/Eastern", ambiguous="NaT", nonexistent="shift_forward").tz_convert("UTC")
+                recs += [{"interval_start_utc": t.isoformat(), "location": real, vcol: float(v)}
+                         for t, v in zip(utc, s_.values) if t is not pd.NaT]
+            recs.sort(key=lambda r: (r["interval_start_utc"], r["location"]))
+            page = int(q.get("cursor") or 0)
+            size = 20000
+            chunk = recs[page * size:(page + 1) * size]
+            more = (page + 1) * size < len(recs)
+            calls["gs_pages"] += 1
+            return json.dumps({"status_code": 200, "data": chunk,
+                               "meta": {"page": page + 1, "page_size": size, "hasNextPage": more,
+                                        "cursor": str(page + 1) if more else None}}).encode()
         if "open-meteo" in url:
             lat, lon = float(q["latitude"]), float(q["longitude"])
             real = nodes.loc[(nodes.lat - lat).abs().add((nodes.lon - lon).abs()).idxmin(), "node"]
@@ -118,7 +151,7 @@ def mocks():
             def __init__(self, t):
                 self.fast_info = {"market_cap": 30e9}
 
-    return dict(gs=GS, yf=YF, http_get=http_get)
+    return dict(gs=GS, yf=YF, http_get=http_get, calls=calls)
 
 
 def test_parsers_handle_real_shapes():
@@ -134,7 +167,8 @@ def test_parsers_handle_real_shapes():
 
 def test_build_live_dataset_end_to_end(mocks, tmp_path):
     ds = live.build_live_dataset(START, END, cache_dir=tmp_path, pjm_api_key="test-key", log=lambda *a: None,
-                                 http_get=mocks["http_get"], yf=mocks["yf"], gs=mocks["gs"])
+                                 http_get=mocks["http_get"], yf=mocks["yf"], gs=mocks["gs"],
+                                 price_source="gridstatus_lib")
     assert set(ds.lmp.columns) == set(pd.read_csv(live.UNIVERSE_DIR / "nodes.csv")["node"])
     assert ds.lmp.index.freq == "5min" or (ds.lmp.index[1] - ds.lmp.index[0]) == pd.Timedelta(minutes=5)
     assert not ds.lmp.isna().any().any() and not ds.temp_c.isna().any().any()
@@ -152,3 +186,26 @@ def test_missing_location_names_are_reported(mocks):
     bad.loc[0, "node"] = "HB_NOPE"
     with pytest.raises(live.LiveDataError, match="Available names"):
         live.fetch_prices(bad, START, "2024-01-10", "test-key", mocks["gs"])
+
+
+def test_gridstatus_api_source_end_to_end(mocks, tmp_path):
+    ds = live.build_live_dataset(START, END, cache_dir=tmp_path, log=lambda *a: None, http_get=mocks["http_get"],
+                                 yf=mocks["yf"], price_source="gridstatus_api", gridstatus_api_key="gs-key")
+    assert mocks["calls"]["gs_pages"] > 2                       # pagination exercised
+    assert set(ds.lmp.columns) == set(pd.read_csv(live.UNIVERSE_DIR / "nodes.csv")["node"])
+    assert not ds.lmp.isna().any().any()
+    res = run_pipeline(ds, StrategyConfig(n_permutations=20, n_shuffles=10), log=lambda *a: None)
+    assert np.isfinite(fit_equation(res, ds)["g_R"])
+
+
+def test_ercot_only_universe(mocks, tmp_path):
+    ds = live.build_live_dataset(START, END, cache_dir=tmp_path, log=lambda *a: None, http_get=mocks["http_get"],
+                                 yf=mocks["yf"], gridstatus_api_key="gs-key", isos=("ERCOT",))
+    assert set(ds.nodes["iso"]) == {"ERCOT"}
+    assert set(ds.firms["firm"]) == {"VST", "NRG", "EQIX", "DLR", "RIOT", "CIFR", "STLD"}
+
+
+def test_gridstatus_key_required():
+    with pytest.raises(live.LiveDataError, match="GridStatus API key"):
+        live.fetch_prices_gridstatus_api(pd.read_csv(live.UNIVERSE_DIR / "nodes.csv"), START, END, None,
+                                         http_get=lambda *a, **k: b"{}")

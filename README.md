@@ -50,16 +50,21 @@ daily rank IC and sign hit rate. In the simulator the true gR is known: the fit 
 
 ## Real-world data
 
-`thermoarb/live.py` downloads ERCOT and PJM prices (gridstatus), Open-Meteo weather, Henry Hub gas (FRED) and
+`thermoarb/live.py` downloads ERCOT and PJM prices (GridStatus.io API, or the open-source gridstatus library
+straight from the ISOs), Open-Meteo weather, Henry Hub gas (FRED) and
 Yahoo Finance prices for SPY, XLE and the companies in `thermoarb/data/real/`. Those are 9 listed firms
 (Vistra, NRG, Talen, Constellation, Equinix, Digital Realty, Riot, Cipher, Steel Dynamics) with 16 facilities,
 each assigned to an ERCOT hub or PJM zone.
 
 ```bash
-python -m thermoarb live --start 2024-01-01 --end 2025-11-30 --pjm-key YOUR_KEY
+python -m thermoarb live --start 2024-01-01 --end 2025-11-30 --gridstatus-key YOUR_KEY        # ERCOT + PJM
+python -m thermoarb live --start 2024-01-01 --end 2025-11-30 --source gridstatus_lib --ercot-only   # no key
 ```
 
-PJM needs a free Data Miner 2 key from apiportal.pjm.com. ERCOT needs none. Facility locations are city-level and
+A free GridStatus.io key (gridstatus.io → Settings → API) covers both ISOs. Its free plan is about 500k rows a
+month, and a 2-year run uses roughly 350k (ERCOT 15-minute plus PJM hourly). Save the downloaded data as a ZIP
+from the app's Downloads tab and reuse it with "Upload real data". The direct route needs no key for ERCOT; PJM
+then needs a Data Miner 2 key, which PJM approves manually. Facility locations are city-level and
 hedge ratios are rough guesses. Edit the CSVs from company 10-Ks before drawing conclusions. The live fetchers
 were tested against mocked responses only (the development box had no internet), so a first real run may
 need small fixes if a provider has changed its format; errors name the step that failed.

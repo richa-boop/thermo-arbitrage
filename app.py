@@ -60,11 +60,23 @@ def run_uploaded(zip_bytes: bytes, strat_cfg: StrategyConfig):
     return ds, run_pipeline(ds, strat_cfg, log=lambda *a: None)
 
 
+def live_cache_dir(start, end, source, isos):
+    return Path(tempfile.gettempdir()) / f"thermoarb_live_{start}_{end}_{source}_{'-'.join(isos)}"
+
+
 @st.cache_resource(max_entries=3, show_spinner=False, ttl=6 * 3600)
-def run_live(start: str, end: str, pjm_key: str, strat_cfg: StrategyConfig):
-    cache = Path(tempfile.gettempdir()) / f"thermoarb_live_{start}_{end}"
-    ds = live.build_live_dataset(start, end, cache_dir=cache, pjm_api_key=pjm_key or None, log=lambda *a: None)
+def run_live(start: str, end: str, source: str, gs_key: str, pjm_key: str, isos: tuple, strat_cfg: StrategyConfig):
+    ds = live.build_live_dataset(start, end, cache_dir=live_cache_dir(start, end, source, isos),
+                                 price_source=source, gridstatus_api_key=gs_key or None,
+                                 pjm_api_key=pjm_key or None, isos=isos, log=lambda *a: None)
     return ds, run_pipeline(ds, strat_cfg, log=lambda *a: None)
+
+
+def _secret(name):
+    try:
+        return st.secrets.get(name, "")
+    except Exception:
+        return ""
 
 
 @st.cache_resource(max_entries=2, show_spinner=False)
@@ -108,14 +120,19 @@ elif source == "Live real-world data":
     today = pd.Timestamp.today().normalize()
     live_start = st.sidebar.date_input("Start", (today - pd.DateOffset(years=2)).date())
     live_end = st.sidebar.date_input("End", (today - pd.Timedelta(days=1)).date())
-    default_key = ""
-    try:
-        default_key = st.secrets.get("PJM_API_KEY", "")
-    except Exception:
-        pass
-    pjm_key = st.sidebar.text_input("PJM Data Miner API key", value=default_key, type="password",
-                                    help="Free at apiportal.pjm.com. On Streamlit Cloud, store it in app secrets "
-                                         "as PJM_API_KEY.")
+    price_choice = st.sidebar.radio("Power prices from", ["GridStatus.io API", "Direct from ISOs"],
+                                    help="GridStatus.io: one free key covers ERCOT and PJM (gridstatus.io -> "
+                                         "Settings -> API). Direct: ERCOT needs no key; PJM needs a Data Miner key.")
+    price_source = "gridstatus_api" if price_choice == "GridStatus.io API" else "gridstatus_lib"
+    gs_key = pjm_key = ""
+    if price_source == "gridstatus_api":
+        gs_key = st.sidebar.text_input("GridStatus API key", value=_secret("GRIDSTATUS_API_KEY"), type="password",
+                                       help="Store it in Streamlit secrets as GRIDSTATUS_API_KEY to skip typing.")
+    include_pjm = st.sidebar.checkbox("Include PJM (Mid-Atlantic)", True,
+                                      help="Untick for a Texas-only (ERCOT) run: 7 of the 9 companies.")
+    if price_source == "gridstatus_lib" and include_pjm:
+        pjm_key = st.sidebar.text_input("PJM Data Miner API key", value=_secret("PJM_API_KEY"), type="password")
+    live_isos = ("ERCOT", "PJM") if include_pjm else ("ERCOT",)
     st.sidebar.caption("Needs at least ~15 months: one year to fit, the rest to test. Downloads ERCOT/PJM prices, "
                        "Open-Meteo weather, Henry Hub gas and Yahoo prices; the first run can take several minutes.")
 else:
@@ -126,7 +143,8 @@ if run_clicked:
     if source == "Simulated world":
         st.session_state["job"] = ("sim", world_cfg, strat_cfg)
     elif source == "Live real-world data":
-        st.session_state["job"] = ("live", (str(live_start), str(live_end), pjm_key), strat_cfg)
+        st.session_state["job"] = ("live", (str(live_start), str(live_end), price_source, gs_key, pjm_key,
+                                            live_isos), strat_cfg)
     else:
         st.session_state["job"] = ("upload", upload.getvalue() if upload else None, strat_cfg)
 
@@ -161,7 +179,8 @@ with st.spinner("Running pipeline: wet-bulb, spike detection, Hawkes fits, FMSS,
         st.stop()
 
 if kind == "live":
-    st.success(f"Real data: {job[1][0]} to {job[1][1]}, {len(ds.firms)} companies, {len(ds.nodes)} price nodes. "
+    st.success(f"Real data ({'GridStatus.io' if job[1][2] == 'gridstatus_api' else 'direct from ISOs'}): "
+               f"{job[1][0]} to {job[1][1]}, {len(ds.firms)} companies, {len(ds.nodes)} price nodes. "
                "Facility locations and hedge ratios in the starter universe are approximate.", icon="📡")
 if kind == "sim":
     st.warning(f"Synthetic data: **{job[1].name}** world, seed {job[1].seed}. "
@@ -333,3 +352,14 @@ with tabs[5]:
     st.download_button("Daily P&L (CSV)", pnl.to_csv().encode(), "pnl.csv", "text/csv")
     st.download_button("Facility mapping (CSV)", res["signals"]["fac"].to_csv(index=False).encode(),
                        "facilities_mapped.csv", "text/csv")
+    if kind == "live":
+        d = live_cache_dir(job[1][0], job[1][1], job[1][2], job[1][5])
+        if d.exists():
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+                for f in sorted(d.glob("*.csv")):
+                    zf.write(f, f.name)
+            st.download_button("Downloaded real data (ZIP for 'Upload real data')", buf.getvalue(),
+                               f"thermoarb_real_{job[1][0]}_{job[1][1]}.zip", "application/zip")
+            st.caption("Save this and re-run later with **Upload real data**: it won't use any more of your "
+                       "GridStatus allowance. Keep it private: ISO data licences restrict redistribution.")

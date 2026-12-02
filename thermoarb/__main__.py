@@ -3,7 +3,7 @@
   python -m thermoarb run --world causal --seed 7      one synthetic world, printed summary
   python -m thermoarb report --out out                 all worlds x seeds + power curve -> out/report.html
   python -m thermoarb real --data path/to/csvs         run the pipeline on real data (see loaders.py)
-  python -m thermoarb live --start 2024-01-01 --end 2025-11-30 [--pjm-key KEY]
+  python -m thermoarb live --start 2024-01-01 --end 2025-11-30 --gridstatus-key KEY [--ercot-only]
                                                        download real data, run everything, print the equation
 """
 from __future__ import annotations
@@ -52,6 +52,9 @@ def main(argv=None):
     rl = sub.add_parser("real"); rl.add_argument("--data", required=True)
     lv = sub.add_parser("live"); lv.add_argument("--start", required=True); lv.add_argument("--end", required=True)
     lv.add_argument("--pjm-key", default=None); lv.add_argument("--cache", default="live_cache")
+    lv.add_argument("--gridstatus-key", default=None)
+    lv.add_argument("--source", default="gridstatus_api", choices=["gridstatus_api", "gridstatus_lib"])
+    lv.add_argument("--ercot-only", action="store_true")
     a = ap.parse_args(argv)
 
     if a.cmd == "run":
@@ -71,7 +74,9 @@ def main(argv=None):
         _print_equation(res, ds)
     elif a.cmd == "live":
         from .live import build_live_dataset
-        ds = build_live_dataset(a.start, a.end, cache_dir=a.cache, pjm_api_key=a.pjm_key)
+        ds = build_live_dataset(a.start, a.end, cache_dir=a.cache, pjm_api_key=a.pjm_key, price_source=a.source,
+                                gridstatus_api_key=a.gridstatus_key,
+                                isos=("ERCOT",) if a.ercot_only else ("ERCOT", "PJM"))
         res = run_pipeline(ds, StrategyConfig())
         _print(res)
         _print_equation(res, ds)

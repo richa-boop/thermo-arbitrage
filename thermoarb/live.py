@@ -5,9 +5,13 @@ Sources (all free):
             https://open-meteo.com  - hourly 2 m temperature and relative humidity
   gas       Henry Hub spot, FRED series DHHNGSP (no key)
   equities  Yahoo Finance via the `yfinance` package; factors: SPY (market), XLE (energy)
-  prices    ERCOT settlement point prices and PJM LMPs via the `gridstatus` package.
-            PJM needs a free Data Miner 2 API key (https://apiportal.pjm.com), passed as
-            pjm_api_key or the PJM_API_KEY environment variable.
+  prices    two options:
+            "gridstatus_api" (recommended): GridStatus.io hosted API, one free key for both ISOs
+                (create at gridstatus.io -> Settings -> API; free plan ~500k rows/month).
+                ERCOT: ercot_spp_real_time_15_min. PJM: pjm_lmp_real_time_hourly, falling back to
+                pjm_lmp_real_time_5_min resampled to 1 hour (keeps row usage low).
+            "gridstatus_lib": the open-source `gridstatus` package straight from the ISOs.
+                PJM then needs a Data Miner 2 key (apiportal.pjm.com, approval can take days).
 
 All timestamps are converted to US Eastern (the stock-market clock) and made naive.
 ERCOT real-time prices are 15-minute and PJM hourly fallbacks are hourly; both are
@@ -40,8 +44,8 @@ class LiveDataError(RuntimeError):
     pass
 
 
-def _http_get(url: str, timeout: int = 60) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": "thermoarb/0.1 (research)"})
+def _http_get(url: str, timeout: int = 60, headers: dict | None = None) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "thermoarb/0.1 (research)", **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.read()
 
@@ -194,27 +198,118 @@ def fetch_prices(nodes: pd.DataFrame, start: str, end: str, pjm_api_key=None, gs
         if missing:
             raise LiveDataError(f"{iso}: no prices for {missing}. Available names include: {sorted(found)[:25]}")
         frames.append(df[df["node"].isin(set(grp["node"]))])
-    out = pd.concat(frames, ignore_index=True)
     # regular 5-minute grid per node: average duplicates (DST), forward-fill 15-min/hourly prices
-    wide = out.pivot_table(index="timestamp", columns="node", values="lmp", aggfunc="mean")
+    return to_regular_grid(pd.concat(frames, ignore_index=True), start, end_excl)
+
+
+# ------------------------------------------------------------------ GridStatus.io hosted API
+GS_API = "https://api.gridstatus.io/v1"
+GS_DATASETS = {
+    "ERCOT": [("ercot_spp_real_time_15_min", "spp", None)],
+    "PJM": [("pjm_lmp_real_time_hourly", "lmp", None), ("pjm_lmp_real_time_5_min", "lmp", "1 hour")],
+}
+
+
+def _gs_query(dataset, params, api_key, http_get, max_pages=500):
+    """Page through /v1/datasets/{id}/query with cursor pagination; returns list of row dicts."""
+    rows, cursor = [], ""
+    for _ in range(max_pages):
+        q = dict(params, cursor=cursor)
+        raw = http_get(f"{GS_API}/datasets/{dataset}/query?" + urllib.parse.urlencode(q),
+                       headers={"x-api-key": api_key, "Accept": "application/json"})
+        body = json.loads(raw)
+        data = body.get("data", [])
+        if data and isinstance(data[0], list):        # array_of_arrays variant
+            cols = body.get("meta", {}).get("columns") or body.get("columns")
+            data = [dict(zip(cols, r)) for r in data]
+        rows.extend(data)
+        meta = body.get("meta", {})
+        cursor = meta.get("cursor")
+        if not meta.get("hasNextPage") or not cursor:
+            return rows
+    raise LiveDataError(f"GridStatus: more than {max_pages} pages for {dataset}; shorten the date range")
+
+
+def fetch_prices_gridstatus_api(nodes: pd.DataFrame, start: str, end_excl: str, api_key: str | None,
+                                http_get=_http_get) -> pd.DataFrame:
+    key = api_key or os.environ.get("GRIDSTATUS_API_KEY")
+    if not key:
+        raise LiveDataError("GridStatus API key missing: create one at gridstatus.io (Settings -> API) "
+                            "and set GRIDSTATUS_API_KEY")
+    frames = []
+    for iso, grp in nodes.groupby("iso"):
+        if iso not in GS_DATASETS:
+            raise LiveDataError(f"unsupported ISO {iso}")
+        last_err = None
+        for dataset, vcol, resample in GS_DATASETS[iso]:
+            params = dict(start_time=start, end_time=end_excl, filter_column="location",
+                          filter_value=",".join(grp["node"]), filter_operator="in",
+                          columns=f"interval_start_utc,location,{vcol}")
+            if resample:
+                params.update(resample_frequency=resample, resample_function="mean", resample_by="location")
+            try:
+                rows = _gs_query(dataset, params, key, http_get)
+            except Exception as e:  # dataset missing on plan / renamed: try the next one
+                last_err = e
+                continue
+            df = pd.DataFrame(rows)
+            if df.empty:
+                last_err = LiveDataError(f"{dataset} returned no rows")
+                continue
+            missing = sorted(set(grp["node"]) - set(df["location"]))
+            if missing:
+                sample = _gs_query(dataset, dict(start_time=start, limit=2000, columns="location"), key, http_get)
+                names = sorted({r["location"] for r in sample})
+                raise LiveDataError(f"{iso}: GridStatus has no prices for {missing} in {dataset}. "
+                                    f"Location names it does have include: {names[:30]}")
+            frames.append(normalize_price_frame(
+                df.rename(columns={"interval_start_utc": "Interval Start", "location": "Location", vcol: "LMP"}),
+                "UTC"))
+            break
+        else:
+            raise LiveDataError(f"GridStatus download failed for {iso}: {last_err}")
+    return pd.concat(frames, ignore_index=True)
+
+
+def to_regular_grid(prices: pd.DataFrame, start: str, end_excl: str) -> pd.DataFrame:
+    wide = prices.pivot_table(index="timestamp", columns="node", values="lmp", aggfunc="mean")
     grid = pd.date_range(pd.Timestamp(start), pd.Timestamp(end_excl), freq="5min", inclusive="left")
     wide = wide.reindex(wide.index.union(grid)).sort_index().ffill().bfill().reindex(grid)
     return wide.rename_axis("timestamp").reset_index().melt("timestamp", var_name="node", value_name="lmp")
 
 
+def restrict_universe(nodes, facilities, firms, isos):
+    """Keep only nodes in the chosen ISOs, their facilities, and firms that still have a facility."""
+    nodes = nodes[nodes["iso"].isin(isos)]
+    facilities = facilities[facilities["node"].isin(set(nodes["node"]))]
+    firms = firms[firms["firm"].isin(set(facilities["firm"]))]
+    if firms.empty:
+        raise LiveDataError(f"no companies left with facilities in {isos}")
+    return nodes.reset_index(drop=True), facilities.reset_index(drop=True), firms.reset_index(drop=True)
+
+
 # ------------------------------------------------------------------ assemble
 def build_live_dataset(start: str, end: str, universe_dir=UNIVERSE_DIR, cache_dir="live_cache",
-                       pjm_api_key=None, http_get=_http_get, yf=None, gs=None, log=print):
+                       pjm_api_key=None, http_get=_http_get, yf=None, gs=None, log=print,
+                       price_source="gridstatus_api", gridstatus_api_key=None, isos=("ERCOT", "PJM")):
     """Download everything, write the loader's CSV schema to cache_dir, return the Dataset."""
     u = Path(universe_dir)
-    nodes = pd.read_csv(u / "nodes.csv")
-    facilities = pd.read_csv(u / "facilities.csv")
-    firms = pd.read_csv(u / "firms.csv")
+    nodes, facilities, firms = restrict_universe(pd.read_csv(u / "nodes.csv"), pd.read_csv(u / "facilities.csv"),
+                                                 pd.read_csv(u / "firms.csv"), list(isos))
     out = Path(cache_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    log("prices (gridstatus) ...")
-    fetch_prices(nodes, start, end, pjm_api_key, gs).to_csv(out / "lmp.csv", index=False)
+    end_excl = (pd.Timestamp(end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    if price_source == "gridstatus_api":
+        log("prices (GridStatus.io API) ...")
+        prices = to_regular_grid(fetch_prices_gridstatus_api(nodes, start, end_excl, gridstatus_api_key, http_get),
+                                 start, end_excl)
+    elif price_source == "gridstatus_lib":
+        log("prices (gridstatus library, direct from ISOs) ...")
+        prices = fetch_prices(nodes, start, end, pjm_api_key, gs)
+    else:
+        raise LiveDataError(f"unknown price_source {price_source!r}")
+    prices.to_csv(out / "lmp.csv", index=False)
     log("weather (Open-Meteo) ...")
     fetch_weather(nodes, start, end, http_get).to_csv(out / "weather.csv", index=False)
     log("gas (FRED) ...")

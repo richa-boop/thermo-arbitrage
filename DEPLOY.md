@@ -31,10 +31,10 @@ the `.streamlit` folder, which some file browsers hide.)
 5. Optional: pick a custom subdomain, e.g., `thermo-arbitrage.streamlit.app`.
 6. Click **Deploy**. The first build takes about 2-5 minutes while it installs packages.
 
-To use **Live real-world data** with PJM prices, add your free PJM Data Miner key (apiportal.pjm.com): in the
-app's **Settings → Secrets**, paste `PJM_API_KEY = "your-key"` and save. ERCOT, weather, gas and stock data need
-no keys. Without the key, remove the PJM rows from `thermoarb/data/real/nodes.csv` and `facilities.csv` and drop
-CEG, TLN, EQIX/DLR Ashburn, or type the key into the sidebar each time.
+To use **Live real-world data**, create a free GridStatus.io key (sign up at gridstatus.io → **Settings → API**
+→ create key). In the Streamlit app's **⋮ → Settings → Secrets**, paste `GRIDSTATUS_API_KEY = "your-key"` and
+save. Weather, gas and stock data need no keys. With no key at all, choose **Direct from ISOs** and untick
+**Include PJM** for a Texas-only run.
 
 Every `git push` redeploys the app automatically. Free apps go to sleep after a period without visitors; the first
 visitor then clicks a button to wake the app, which takes about 30 seconds.
