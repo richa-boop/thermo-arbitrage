@@ -209,3 +209,33 @@ def test_gridstatus_key_required():
     with pytest.raises(live.LiveDataError, match="GridStatus API key"):
         live.fetch_prices_gridstatus_api(pd.read_csv(live.UNIVERSE_DIR / "nodes.csv"), START, END, None,
                                          http_get=lambda *a, **k: b"{}")
+
+
+def test_gridstatus_http_error_detail_is_shown():
+    import urllib.error
+    body = json.dumps({"detail": [{"loc": ["query", "resample_frequency"], "msg": "date range too long",
+                                   "type": "value_error"}]}).encode()
+
+    def http_get(url, timeout=60, headers=None):
+        raise urllib.error.HTTPError(url, 422, "Unprocessable Entity", {}, io.BytesIO(body))
+
+    nodes = pd.read_csv(live.UNIVERSE_DIR / "nodes.csv")
+    with pytest.raises(live.LiveDataError, match="resample_frequency: date range too long"):
+        live.fetch_prices_gridstatus_api(nodes[nodes.iso == "PJM"], START, END, "k", http_get=http_get)
+
+
+def test_gridstatus_requests_are_chunked(mocks):
+    seen = []
+
+    def spy(url, timeout=60, headers=None):
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
+        if "resample_frequency" in q:
+            span = (pd.Timestamp(q["end_time"]) - pd.Timestamp(q["start_time"])).days
+            assert span <= 365, "resampled query over GridStatus's 365-day limit"
+        seen.append(q)
+        return mocks["http_get"](url, timeout, headers)
+
+    nodes = pd.read_csv(live.UNIVERSE_DIR / "nodes.csv")
+    live.fetch_prices_gridstatus_api(nodes, START, END, "gs-key", http_get=spy)
+    assert all("," not in q.get("filter_value", "") for q in seen)
+    assert any("resample_frequency" in q for q in seen)

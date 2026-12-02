@@ -210,14 +210,28 @@ GS_DATASETS = {
 }
 
 
-def _gs_query(dataset, params, api_key, http_get, max_pages=500):
+def _gs_get(url, api_key, http_get):
+    """GET with the key in a header; turn HTTP errors into messages that include GridStatus's reason."""
+    import urllib.error
+    try:
+        return json.loads(http_get(url, headers={"x-api-key": api_key, "Accept": "application/json"}))
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "replace")
+            detail = json.loads(body).get("detail", body)
+        except Exception:
+            detail = ""
+        if isinstance(detail, list):  # FastAPI validation errors: [{"loc": [...], "msg": "..."}]
+            detail = "; ".join(f"{'.'.join(map(str, d.get('loc', [])))}: {d.get('msg')}" for d in detail)
+        raise LiveDataError(f"HTTP {e.code} {e.reason}: {str(detail)[:400]}") from e
+
+
+def _gs_query(dataset, params, api_key, http_get, max_pages=200):
     """Page through /v1/datasets/{id}/query with cursor pagination; returns list of row dicts."""
     rows, cursor = [], ""
     for _ in range(max_pages):
-        q = dict(params, cursor=cursor)
-        raw = http_get(f"{GS_API}/datasets/{dataset}/query?" + urllib.parse.urlencode(q),
-                       headers={"x-api-key": api_key, "Accept": "application/json"})
-        body = json.loads(raw)
+        body = _gs_get(f"{GS_API}/datasets/{dataset}/query?" + urllib.parse.urlencode(dict(params, cursor=cursor)),
+                       api_key, http_get)
         data = body.get("data", [])
         if data and isinstance(data[0], list):        # array_of_arrays variant
             cols = body.get("meta", {}).get("columns") or body.get("columns")
@@ -230,8 +244,17 @@ def _gs_query(dataset, params, api_key, http_get, max_pages=500):
     raise LiveDataError(f"GridStatus: more than {max_pages} pages for {dataset}; shorten the date range")
 
 
+def _chunks(start, end_excl, days=90):
+    """Split [start, end_excl) into windows; resampled queries are capped (1 hour: 365 days)."""
+    t, end = pd.Timestamp(start), pd.Timestamp(end_excl)
+    while t < end:
+        u = min(t + pd.Timedelta(days=days), end)
+        yield t.strftime("%Y-%m-%d"), u.strftime("%Y-%m-%d")
+        t = u
+
+
 def fetch_prices_gridstatus_api(nodes: pd.DataFrame, start: str, end_excl: str, api_key: str | None,
-                                http_get=_http_get) -> pd.DataFrame:
+                                http_get=_http_get, log=lambda *a: None) -> pd.DataFrame:
     key = api_key or os.environ.get("GRIDSTATUS_API_KEY")
     if not key:
         raise LiveDataError("GridStatus API key missing: create one at gridstatus.io (Settings -> API) "
@@ -240,34 +263,40 @@ def fetch_prices_gridstatus_api(nodes: pd.DataFrame, start: str, end_excl: str, 
     for iso, grp in nodes.groupby("iso"):
         if iso not in GS_DATASETS:
             raise LiveDataError(f"unsupported ISO {iso}")
-        last_err = None
+        errors = []
         for dataset, vcol, resample in GS_DATASETS[iso]:
-            params = dict(start_time=start, end_time=end_excl, filter_column="location",
-                          filter_value=",".join(grp["node"]), filter_operator="in",
-                          columns=f"interval_start_utc,location,{vcol}")
-            if resample:
-                params.update(resample_frequency=resample, resample_function="mean", resample_by="location")
             try:
-                rows = _gs_query(dataset, params, key, http_get)
-            except Exception as e:  # dataset missing on plan / renamed: try the next one
-                last_err = e
+                rows = []
+                for node in grp["node"]:                       # one location per request: simplest filter
+                    for a, b in _chunks(start, end_excl):
+                        params = dict(start_time=a, end_time=b, filter_column="location", filter_value=node,
+                                      columns=f"interval_start_utc,location,{vcol}")
+                        if resample:
+                            params.update(resample_frequency=resample, resample_function="mean")
+                        got = _gs_query(dataset, params, key, http_get)
+                        if not got and a == start:
+                            raise LiveDataError(f"no rows for location {node!r}")
+                        rows += got
+                    log(f"  {dataset}: {node} done")
+            except Exception as e:  # dataset not on plan / renamed / wrong names: try the next one
+                errors.append(f"{dataset}: {e}")
                 continue
             df = pd.DataFrame(rows)
-            if df.empty:
-                last_err = LiveDataError(f"{dataset} returned no rows")
-                continue
-            missing = sorted(set(grp["node"]) - set(df["location"]))
-            if missing:
-                sample = _gs_query(dataset, dict(start_time=start, limit=2000, columns="location"), key, http_get)
-                names = sorted({r["location"] for r in sample})
-                raise LiveDataError(f"{iso}: GridStatus has no prices for {missing} in {dataset}. "
-                                    f"Location names it does have include: {names[:30]}")
             frames.append(normalize_price_frame(
                 df.rename(columns={"interval_start_utc": "Interval Start", "location": "Location", vcol: "LMP"}),
                 "UTC"))
             break
         else:
-            raise LiveDataError(f"GridStatus download failed for {iso}: {last_err}")
+            hint = ""
+            try:
+                sample = _gs_query(GS_DATASETS[iso][0][0], dict(start_time=start, end_time=(pd.Timestamp(start)
+                                   + pd.Timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%S"), columns="location"),
+                                   key, http_get)
+                names = sorted({r["location"] for r in sample})
+                hint = f" Location names GridStatus has include: {names[:40]}"
+            except Exception:
+                pass
+            raise LiveDataError(f"GridStatus download failed for {iso}. " + " | ".join(errors) + hint)
     return pd.concat(frames, ignore_index=True)
 
 
@@ -302,8 +331,8 @@ def build_live_dataset(start: str, end: str, universe_dir=UNIVERSE_DIR, cache_di
     end_excl = (pd.Timestamp(end) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
     if price_source == "gridstatus_api":
         log("prices (GridStatus.io API) ...")
-        prices = to_regular_grid(fetch_prices_gridstatus_api(nodes, start, end_excl, gridstatus_api_key, http_get),
-                                 start, end_excl)
+        prices = to_regular_grid(fetch_prices_gridstatus_api(nodes, start, end_excl, gridstatus_api_key, http_get,
+                                                             log), start, end_excl)
     elif price_source == "gridstatus_lib":
         log("prices (gridstatus library, direct from ISOs) ...")
         prices = fetch_prices(nodes, start, end, pjm_api_key, gs)
