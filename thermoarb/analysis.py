@@ -29,7 +29,10 @@ def build_signals(ds: Dataset, cfg: StrategyConfig, log=print) -> dict:
     # 1. facility -> node
     fac = ds.facilities.copy()
     m = map_to_nearest_node(fac, ds.nodes)
-    fac["node"] = m["node"].to_numpy()
+    # an explicit node (e.g. the ISO pricing zone the site actually settles in) overrides geography
+    override = fac["node"] if "node" in fac.columns else pd.Series(np.nan, index=fac.index)
+    override = override.where(override.isin(set(ds.nodes["node"])))
+    fac["node"] = override.fillna(m["node"]).to_numpy()
     fac["dist_km"] = m["dist_km"].to_numpy()
 
     # 2. wet-bulb and anomaly (climatology fitted on training period only)

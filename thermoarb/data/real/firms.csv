@@ -1,0 +1,10 @@
+firm,type,group,mcap,hedge_est,adv_usd,spread_bps,note
+VST,merchant_gen,treated,,0.6,,3,Vistra; hedges most of next-year output - edit from 10-K
+NRG,merchant_gen,treated,,0.6,,3,NRG Energy
+TLN,merchant_gen,treated,,0.5,,5,Talen Energy
+CEG,hedged_gen,treated,,0.8,,3,Constellation; largely contracted nuclear
+EQIX,datacenter,treated,,0.7,,3,Equinix; much power passed through to tenants
+DLR,datacenter,treated,,0.7,,3,Digital Realty
+RIOT,industrial,treated,,0.6,,8,Riot Platforms; fixed-price power + demand response
+CIFR,industrial,treated,,0.7,,10,Cipher Mining
+STLD,industrial,treated,,0.3,,5,Steel Dynamics

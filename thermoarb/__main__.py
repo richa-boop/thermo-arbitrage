@@ -3,6 +3,8 @@
   python -m thermoarb run --world causal --seed 7      one synthetic world, printed summary
   python -m thermoarb report --out out                 all worlds x seeds + power curve -> out/report.html
   python -m thermoarb real --data path/to/csvs         run the pipeline on real data (see loaders.py)
+  python -m thermoarb live --start 2024-01-01 --end 2025-11-30 [--pjm-key KEY]
+                                                       download real data, run everything, print the equation
 """
 from __future__ import annotations
 
@@ -29,6 +31,17 @@ def _print(res):
         print("truth checks      ", json.dumps(res["truth_checks"], indent=1, default=float))
 
 
+def _print_equation(res, ds):
+    from .model import equation_text, fit_equation, predict_latest
+    eq = fit_equation(res, ds)
+    print("\nprediction equation (fitted on training period):\n  " + equation_text(eq))
+    print(f"  out-of-sample R2 {eq['oos_r2']*100:.2f}%, mean daily IC {eq['mean_ic']:.3f} (t {eq['ic_t']:.2f}), "
+          f"top-decile sign hit rate {eq['hit_rate_top_decile']:.0%}")
+    p = predict_latest(res, eq)
+    print("\nnext-day expected abnormal return (bp):")
+    print((p[["expected_abnormal_return", "low_90", "high_90"]] * 1e4).round(1).to_string())
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="thermoarb")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -37,17 +50,31 @@ def main(argv=None):
     rp.add_argument("--seeds", default="7,11,13"); rp.add_argument("--power-seeds", type=int, default=20)
     rp.add_argument("--pytest-summary", default=None)
     rl = sub.add_parser("real"); rl.add_argument("--data", required=True)
+    lv = sub.add_parser("live"); lv.add_argument("--start", required=True); lv.add_argument("--end", required=True)
+    lv.add_argument("--pjm-key", default=None); lv.add_argument("--cache", default="live_cache")
     a = ap.parse_args(argv)
 
     if a.cmd == "run":
         from .simulate import simulate_world
-        _print(run_pipeline(simulate_world(WorldConfig.world(a.world, seed=a.seed)), StrategyConfig()))
+        ds = simulate_world(WorldConfig.world(a.world, seed=a.seed))
+        res = run_pipeline(ds, StrategyConfig())
+        _print(res)
+        _print_equation(res, ds)
     elif a.cmd == "report":
         from .report import build_report
         build_report(a.out, tuple(int(s) for s in a.seeds.split(",")), a.power_seeds, a.pytest_summary)
     elif a.cmd == "real":
         from .loaders import load_directory
-        _print(run_pipeline(load_directory(a.data), StrategyConfig()))
+        ds = load_directory(a.data)
+        res = run_pipeline(ds, StrategyConfig())
+        _print(res)
+        _print_equation(res, ds)
+    elif a.cmd == "live":
+        from .live import build_live_dataset
+        ds = build_live_dataset(a.start, a.end, cache_dir=a.cache, pjm_api_key=a.pjm_key)
+        res = run_pipeline(ds, StrategyConfig())
+        _print(res)
+        _print_equation(res, ds)
 
 
 if __name__ == "__main__":

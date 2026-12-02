@@ -90,3 +90,18 @@ def test_null_false_positive_rate():
     sig = build_signals(ds, StrategyConfig(), log=quiet)
     _, summ = power_curve(ds, sig, StrategyConfig(), multiples=(0,), n_seeds=40)
     assert summ["rejection_rate"].iloc[0] <= 0.10
+
+
+@pytest.mark.parametrize("world,seed", [("causal", 7), ("causal", 11), ("null", 7), ("spurious", 7)])
+def test_equation_recovers_true_coefficient(world, seed):
+    from thermoarb.model import fit_equation, predict_latest
+    cfg = WorldConfig.world(world, seed=seed)
+    ds = simulate_world(cfg)
+    res = run_pipeline(ds, StrategyConfig(), log=quiet, causal_tests=False)
+    eq = fit_equation(res, ds)
+    true = (1 - cfg.phi_immediate) * cfg.impact_multiple / 1e4 if cfg.true_exposure else 0.0
+    assert abs(eq["g_R"] - true) < 3 * eq["se"]["g_R"]
+    if true > 0:
+        assert eq["t"]["g_R"] > 3
+    pred = predict_latest(res, eq)
+    assert len(pred) == len(res["treated"]) and (pred["low_90"] < pred["high_90"]).all()

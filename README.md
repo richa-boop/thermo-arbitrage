@@ -9,7 +9,7 @@ touches real data.
 
 ```bash
 pip install -r requirements.txt pytest
-python -m pytest -q                                  # 25 tests, ~35 s
+python -m pytest -q                                  # 32 tests, ~1 min
 python -m thermoarb run --world causal --seed 7      # one synthetic world (~5 s)
 python -m thermoarb report --out out                 # 3 worlds x 3 seeds + power curve -> out/report.html (~2 min)
 python -m thermoarb real --data path/to/csvs         # your own data, schema in thermoarb/loaders.py
@@ -30,6 +30,39 @@ streamlit run app.py                                 # web app; deploy steps in 
 | 8 | `power.py` | Redraws returns at different true effect sizes to measure power and the real false-positive rate |
 
 Threshold and forward weight are chosen on year 1. Every reported number is from year 2.
+
+## The prediction equation
+
+For firm *i* at the close of day *t* (`thermoarb/model.py`):
+
+```
+E[ r(i,t+1) - beta_i . f(t+1) ] = a + gR * FMSS_R(i,t) + gF * FMSS_F(i,t)
+
+FMSS_R = 1e4/mcap * sum over facilities of  s * (1 - hedge) * sum over 5-min steps of (C - C_30day_avg) * dt
+FMSS_F = 1e4/mcap * sum over facilities of  s * (1 - hedge) * E[spikes next 24h] * spike_area * effective MW
+C      = generators: max(LMP - heat_rate * gas - VOM, 0) * MW        consumers: LMP * IT_MW * PUE(wet-bulb)
+s      = +1 generator, -1 consumer;  f = (market, energy-sector) returns;  beta from the past 120 days
+```
+
+gR and gF are fitted on year 1 (pooled OLS, standard errors clustered by date) and scored out of sample by R²,
+daily rank IC and sign hit rate. In the simulator the true gR is known: the fit recovers 18 bp per bp as
+19.9 ± 1.9, 17.7 ± 3.7 and 24.1 ± 5.6 across three seeds, and about 0 in the null and spurious worlds.
+
+## Real-world data
+
+`thermoarb/live.py` downloads ERCOT and PJM prices (gridstatus), Open-Meteo weather, Henry Hub gas (FRED) and
+Yahoo Finance prices for SPY, XLE and the companies in `thermoarb/data/real/`. Those are 9 listed firms
+(Vistra, NRG, Talen, Constellation, Equinix, Digital Realty, Riot, Cipher, Steel Dynamics) with 16 facilities,
+each assigned to an ERCOT hub or PJM zone.
+
+```bash
+python -m thermoarb live --start 2024-01-01 --end 2025-11-30 --pjm-key YOUR_KEY
+```
+
+PJM needs a free Data Miner 2 key from apiportal.pjm.com. ERCOT needs none. Facility locations are city-level and
+hedge ratios are rough guesses. Edit the CSVs from company 10-Ks before drawing conclusions. The live fetchers
+were tested against mocked responses only (the development box had no internet), so a first real run may
+need small fixes if a provider has changed its format; errors name the step that failed.
 
 ## Synthetic worlds
 

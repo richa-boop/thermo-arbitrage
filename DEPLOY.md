@@ -31,6 +31,11 @@ the `.streamlit` folder, which some file browsers hide.)
 5. Optional: pick a custom subdomain, e.g., `thermo-arbitrage.streamlit.app`.
 6. Click **Deploy**. The first build takes about 2-5 minutes while it installs packages.
 
+To use **Live real-world data** with PJM prices, add your free PJM Data Miner key (apiportal.pjm.com): in the
+app's **Settings → Secrets**, paste `PJM_API_KEY = "your-key"` and save. ERCOT, weather, gas and stock data need
+no keys. Without the key, remove the PJM rows from `thermoarb/data/real/nodes.csv` and `facilities.csv` and drop
+CEG, TLN, EQIX/DLR Ashburn, or type the key into the sidebar each time.
+
 Every `git push` redeploys the app automatically. Free apps go to sleep after a period without visitors; the first
 visitor then clicks a button to wake the app, which takes about 30 seconds.
 
@@ -67,5 +72,8 @@ streamlit run app.py          # opens http://localhost:8501
 - **Simulated world:** pick causal, spurious or null; change the true effect, the heat confounder, geocoding errors
   and hedge-estimate noise; then press **Run analysis** (about 10-20 seconds). The **Power** tab shows how often the
   design detects an effect of a given size.
+- **Live real-world data:** pick a date range of at least ~15 months and press **Run analysis**. The first
+  download can take several minutes; results are cached for 6 hours. The **Prediction equation** tab shows the
+  fitted equation, how well it predicted the held-out period, and tomorrow's expected move per company.
 - **Upload real data:** a ZIP of CSVs in the schema shown on the app's start page and in `thermoarb/loaders.py`.
   Large 5-minute LMP files can be slow on the free tier. Start with a few nodes and one or two years.

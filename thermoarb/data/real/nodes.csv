@@ -1,0 +1,9 @@
+node,iso,lat,lon,note
+HB_NORTH,ERCOT,32.78,-96.80,North hub (Dallas-Fort Worth)
+HB_HOUSTON,ERCOT,29.76,-95.37,Houston hub
+HB_SOUTH,ERCOT,29.42,-98.49,South hub (San Antonio)
+HB_WEST,ERCOT,31.99,-102.08,West hub (Midland-Odessa)
+DOM,PJM,38.90,-77.30,Dominion zone (Northern Virginia data-center cluster)
+PPL,PJM,40.98,-76.20,PPL zone (central-eastern Pennsylvania)
+PECO,PJM,39.95,-75.17,PECO zone (Philadelphia)
+BGE,PJM,39.29,-76.61,BGE zone (Baltimore / southern Maryland)

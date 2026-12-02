@@ -1,0 +1,17 @@
+facility,firm,lat,lon,kind,mw,heat_rate,node,note
+VST_MartinLake,VST,32.26,-94.57,generator,2250,10.0,HB_NORTH,coal; city-level location
+VST_ComanchePeak,VST,32.30,-97.79,generator,2400,0.0,HB_NORTH,nuclear (heat_rate 0 = price taker)
+NRG_WAParish,NRG,29.48,-95.63,generator,2500,10.0,HB_HOUSTON,gas/coal
+NRG_CedarBayou,NRG,29.75,-94.93,generator,1500,9.5,HB_HOUSTON,gas
+TLN_Susquehanna,TLN,41.09,-76.15,generator,2500,0.0,PPL,nuclear
+TLN_Montour,TLN,41.07,-76.67,generator,1500,10.0,PPL,gas
+CEG_Limerick,CEG,40.22,-75.59,generator,2300,0.0,PECO,nuclear
+CEG_CalvertCliffs,CEG,38.43,-76.44,generator,1800,0.0,BGE,nuclear
+EQIX_Dallas,EQIX,32.80,-96.82,dc_evap,100,,HB_NORTH,data-center campus; IT MW is an estimate
+EQIX_Ashburn,EQIX,39.02,-77.46,dc_evap,150,,DOM,data-center campus; IT MW is an estimate
+DLR_Ashburn,DLR,39.03,-77.48,dc_evap,300,,DOM,data-center campus; IT MW is an estimate
+DLR_Richardson,DLR,32.95,-96.73,dc_evap,100,,HB_NORTH,data-center campus; IT MW is an estimate
+RIOT_Rockdale,RIOT,30.65,-97.00,industrial,700,,HB_SOUTH,bitcoin mining; curtails in spikes and earns credits
+RIOT_Corsicana,RIOT,32.09,-96.47,industrial,400,,HB_NORTH,bitcoin mining
+CIFR_Odessa,CIFR,31.85,-102.37,industrial,200,,HB_WEST,bitcoin mining
+STLD_Sinton,STLD,28.04,-97.51,industrial,300,,HB_SOUTH,electric-arc steel mill

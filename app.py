@@ -23,6 +23,8 @@ from thermoarb.analysis import run_pipeline
 from thermoarb.config import StrategyConfig, WorldConfig
 import thermoarb.loaders as loaders_mod
 from thermoarb.loaders import load_directory
+from thermoarb import live
+from thermoarb.model import equation_text, fit_equation, predict_latest
 from thermoarb.power import power_curve
 from thermoarb.simulate import simulate_world
 
@@ -58,6 +60,13 @@ def run_uploaded(zip_bytes: bytes, strat_cfg: StrategyConfig):
     return ds, run_pipeline(ds, strat_cfg, log=lambda *a: None)
 
 
+@st.cache_resource(max_entries=3, show_spinner=False, ttl=6 * 3600)
+def run_live(start: str, end: str, pjm_key: str, strat_cfg: StrategyConfig):
+    cache = Path(tempfile.gettempdir()) / f"thermoarb_live_{start}_{end}"
+    ds = live.build_live_dataset(start, end, cache_dir=cache, pjm_api_key=pjm_key or None, log=lambda *a: None)
+    return ds, run_pipeline(ds, strat_cfg, log=lambda *a: None)
+
+
 @st.cache_resource(max_entries=2, show_spinner=False)
 def run_power(world_cfg: WorldConfig, strat_cfg: StrategyConfig, n_seeds: int):
     ds, res = run_simulated(world_cfg, strat_cfg)
@@ -66,7 +75,7 @@ def run_power(world_cfg: WorldConfig, strat_cfg: StrategyConfig, n_seeds: int):
 
 # ---------------------------------------------------------------- sidebar
 st.sidebar.title("Thermo-Arbitrage")
-source = st.sidebar.radio("Data", ["Simulated world", "Upload real data"])
+source = st.sidebar.radio("Data", ["Simulated world", "Live real-world data", "Upload real data"])
 
 with st.sidebar.expander("Strategy settings", expanded=False):
     train_frac = st.slider("Training share of sample", 0.3, 0.7, 0.5, 0.05)
@@ -95,13 +104,31 @@ if source == "Simulated world":
         hedge_noise = st.slider("Hedge-ratio estimate noise (SD)", 0.0, 0.4, base.hedge_noise, 0.05)
     world_cfg = replace(base, days=int(days), impact_multiple=impact, phi_immediate=phi, kappa_energy=kappa,
                         true_exposure=exposure, mapping_error_prob=map_err, hedge_noise=hedge_noise)
+elif source == "Live real-world data":
+    today = pd.Timestamp.today().normalize()
+    live_start = st.sidebar.date_input("Start", (today - pd.DateOffset(years=2)).date())
+    live_end = st.sidebar.date_input("End", (today - pd.Timedelta(days=1)).date())
+    default_key = ""
+    try:
+        default_key = st.secrets.get("PJM_API_KEY", "")
+    except Exception:
+        pass
+    pjm_key = st.sidebar.text_input("PJM Data Miner API key", value=default_key, type="password",
+                                    help="Free at apiportal.pjm.com. On Streamlit Cloud, store it in app secrets "
+                                         "as PJM_API_KEY.")
+    st.sidebar.caption("Needs at least ~15 months: one year to fit, the rest to test. Downloads ERCOT/PJM prices, "
+                       "Open-Meteo weather, Henry Hub gas and Yahoo prices; the first run can take several minutes.")
 else:
     upload = st.sidebar.file_uploader("ZIP of CSVs (schema below)", type="zip")
 
 run_clicked = st.sidebar.button("Run analysis", type="primary")
 if run_clicked:
-    st.session_state["job"] = ("sim", world_cfg, strat_cfg) if source == "Simulated world" else (
-        "upload", upload.getvalue() if upload else None, strat_cfg)
+    if source == "Simulated world":
+        st.session_state["job"] = ("sim", world_cfg, strat_cfg)
+    elif source == "Live real-world data":
+        st.session_state["job"] = ("live", (str(live_start), str(live_end), pjm_key), strat_cfg)
+    else:
+        st.session_state["job"] = ("upload", upload.getvalue() if upload else None, strat_cfg)
 
 
 # ---------------------------------------------------------------- header
@@ -123,11 +150,19 @@ if kind == "upload" and job[1] is None:
 
 with st.spinner("Running pipeline: wet-bulb, spike detection, Hawkes fits, FMSS, backtests, causal tests ..."):
     try:
-        ds, res = run_simulated(job[1], job[2]) if kind == "sim" else run_uploaded(job[1], job[2])
+        if kind == "sim":
+            ds, res = run_simulated(job[1], job[2])
+        elif kind == "live":
+            ds, res = run_live(*job[1], job[2])
+        else:
+            ds, res = run_uploaded(job[1], job[2])
     except Exception as e:  # show data problems to the user instead of a stack trace
-        st.error(f"Could not run the pipeline: {e}")
+        st.error(f"Could not run the pipeline: {type(e).__name__}: {e}")
         st.stop()
 
+if kind == "live":
+    st.success(f"Real data: {job[1][0]} to {job[1][1]}, {len(ds.firms)} companies, {len(ds.nodes)} price nodes. "
+               "Facility locations and hedge ratios in the starter universe are approximate.", icon="📡")
 if kind == "sim":
     st.warning(f"Synthetic data: **{job[1].name}** world, seed {job[1].seed}. "
                "Results test the method, not real markets.", icon="🧪")
@@ -161,7 +196,7 @@ k2.metric("OOS Sharpe, unhedged, net", f"{m['naive_oos']['sharpe']:.2f}")
 k3.metric("Permutation p-value", f"{c['permutation']['p_value']:.3f}")
 k4.metric("Causal checks passed", f"{sum(ok for _, ok, _ in checks)} / {len(checks)}")
 
-tabs = st.tabs(["Causal checks", "P&L", "Physics", "Power", "Downloads"])
+tabs = st.tabs(["Causal checks", "Prediction equation", "P&L", "Physics", "Power", "Downloads"])
 
 with tabs[0]:
     st.dataframe(pd.DataFrame([dict(check=n, result="✓" if ok else "✗", value=v) for n, ok, v in checks]),
@@ -183,6 +218,40 @@ with tabs[0]:
                f"quantile of |FMSS| ({p['threshold']:.2f} bps of market cap). Active days: {m['hedged']['active_days']}.")
 
 with tabs[1]:
+    eq = fit_equation(res, ds)
+    st.latex(r"\mathbb{E}\left[r_{i,t+1}-\hat\beta_i^\top f_{t+1}\right] = a + \gamma_R\,\mathrm{FMSS}^R_{i,t}"
+             r" + \gamma_F\,\mathrm{FMSS}^F_{i,t}")
+    st.latex(r"\mathrm{FMSS}^R_{i,t}=\frac{10^4}{\mathrm{mcap}_i}\sum_{f\in i} s_f(1-h_i)\sum_{k\in t}"
+             r"\left(C_{f,k}-\bar C_{f,t}\right)\Delta t")
+    st.latex(r"\mathrm{FMSS}^F_{i,t}=\frac{10^4}{\mathrm{mcap}_i}\sum_{f\in i} s_f(1-h_i)\,"
+             r"\mathbb{E}_t\!\left[N_{n(f)}(t,t+24h)\right] A_{n(f)}\,\mathrm{MW}^{\mathrm{eff}}_f")
+    st.markdown("C is the facility's $/h energy margin: generators earn max(LMP − heat rate × gas − VOM, 0) × MW; "
+                "consumers pay LMP × IT MW × PUE(wet-bulb). C̄ is its 30-day average, s = +1 for generators and −1 "
+                "for consumers, h is the hedge ratio, N is the Hawkes-expected number of congestion spikes, and A "
+                "is the average spike size at the node.")
+    st.code(equation_text(eq), language=None)
+    e1, e2, e3, e4 = st.columns(4)
+    e1.metric("γ_R (bp per bp)", f"{eq['g_R']*1e4:.2f}", help=f"t = {eq['t']['g_R']:.2f}")
+    e2.metric("Out-of-sample R²", f"{eq['oos_r2']*100:.2f}%")
+    e3.metric("Mean daily IC", f"{eq['mean_ic']:.3f}", help=f"t = {eq['ic_t']:.2f}")
+    e4.metric("Sign hit rate, top 10% signals", f"{eq['hit_rate_top_decile']:.0%}")
+    if kind == "sim":
+        w = job[1]
+        true = (1 - w.phi_immediate) * w.impact_multiple if w.true_exposure else 0.0
+        st.caption(f"Ground truth in this simulated world: γ_R = {true:.2f} bp per bp. "
+                   f"Estimate: {eq['g_R']*1e4:.2f} ± {1.96*eq['se']['g_R']*1e4:.2f} (95%).")
+    st.subheader("Next-day prediction from the latest close")
+    pred = predict_latest(res, eq)
+    show = pred.copy()
+    for c_ in ("expected_abnormal_return", "low_90", "high_90"):
+        show[c_] = (show[c_] * 1e4).round(1)
+    show.columns = ["FMSS realized (bp)", "FMSS forward (bp)", "Expected abnormal return (bp)",
+                    "90% low (bp)", "90% high (bp)"]
+    st.dataframe(show.round(3))
+    st.caption("Abnormal = after removing the stock's market and energy-sector exposure. The 90% band is wide "
+               "because daily stock noise dwarfs the signal; the edge only shows up across many trades.")
+
+with tabs[2]:
     fig, ax = plt.subplots(figsize=(9, 3.4))
     for key, col, lab in (("hedged", BLUE, "Hedged, net"), ("naive", ORANGE, "Unhedged, net")):
         s = m[key]["pnl"][oos]
@@ -202,7 +271,7 @@ with tabs[1]:
     ax.set_ylabel("Count")
     st.pyplot(fig)
 
-with tabs[2]:
+with tabs[3]:
     sig = res["signals"]
     node = st.selectbox("Node", list(sig["events"]),
                         index=int(np.argmax([len(v) for v in sig["events"].values()])))
@@ -235,7 +304,7 @@ with tabs[2]:
                    f"sensitivity {t['hawkes_c1_true']}. Node mapping accuracy {t['mapping_accuracy']:.0%}, spike "
                    f"recall {t['spike_recall_mean']:.0%}, signal-truth correlation {t['signal_truth_corr']:.2f}.")
 
-with tabs[3]:
+with tabs[4]:
     if kind != "sim":
         st.info("The power curve needs the simulator's ground truth, so it runs on simulated worlds only.")
     else:
@@ -258,7 +327,7 @@ with tabs[3]:
             st.pyplot(fig)
             st.dataframe(summ.round(3), hide_index=True)
 
-with tabs[4]:
+with tabs[5]:
     st.download_button("FMSS signal (CSV)", m["signal"].to_csv().encode(), "fmss_signal.csv", "text/csv")
     pnl = pd.DataFrame({k: m[k]["pnl"] for k in ("naive", "hedged", "hedged_gross")})
     st.download_button("Daily P&L (CSV)", pnl.to_csv().encode(), "pnl.csv", "text/csv")
